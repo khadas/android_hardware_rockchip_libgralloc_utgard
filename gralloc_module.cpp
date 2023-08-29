@@ -84,35 +84,13 @@ static int gralloc_register_buffer(gralloc_module_t const *module, buffer_handle
 	// if this handle was created in this process, then we keep it as is.
 	private_handle_t *hnd = static_cast<private_handle_t *>(const_cast<native_handle_t *>(handle) );
 
-	int retval;
-
 	pthread_mutex_lock(&s_map_lock);
 
 	hnd->pid = getpid();
+	hnd->lockState &= ~(private_handle_t::LOCK_STATE_UNREGISTERED);
 
-	{
-		unsigned char *mappedAddress;
-		size_t size = hnd->size;
-
-		mappedAddress = static_cast<unsigned char *>(mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, hnd->share_fd, 0) );
-
-		if (MAP_FAILED == mappedAddress)
-		{
-			AERR("mmap( share_fd:%d ) failed with %s",  hnd->share_fd, strerror(errno));
-			retval = -errno;
-			goto cleanup;
-		}
-
-		hnd->base = mappedAddress + hnd->offset;
-		hnd->lockState &= ~(private_handle_t::LOCK_STATE_UNREGISTERED);
-
-		pthread_mutex_unlock(&s_map_lock);
-		return 0;
-	}
-
-cleanup:
 	pthread_mutex_unlock(&s_map_lock);
-	return retval;
+	return 0;
 }
 
 static void unmap_buffer(private_handle_t *hnd)
@@ -149,14 +127,6 @@ static int gralloc_unregister_buffer(gralloc_module_t const *module, buffer_hand
 	if (hnd->pid == getpid()) // never unmap buffers that were not registered in this process
 	{
 		pthread_mutex_lock(&s_map_lock);
-
-		hnd->lockState &= ~(private_handle_t::LOCK_STATE_MAPPED);
-
-		/* if handle is still locked, the unmapping would not happen until unlocked*/
-		if (!(hnd->lockState & private_handle_t::LOCK_STATE_WRITE))
-		{
-			unmap_buffer(hnd);
-		}
 
 		hnd->lockState |= private_handle_t::LOCK_STATE_UNREGISTERED;
 
@@ -242,8 +212,6 @@ static void buffer_sync(private_handle_t *hnd, tx_direction direction)
 
 static int gralloc_lock(gralloc_module_t const *module, buffer_handle_t handle, int usage, int l, int t, int w, int h, void **vaddr)
 {
-
-
 	if (private_handle_t::validate(handle) < 0)
 	{
 		AERR("Locking invalid buffer 0x%p, returning error", handle);
@@ -261,14 +229,34 @@ static int gralloc_lock(gralloc_module_t const *module, buffer_handle_t handle, 
 		return -EINVAL;
 	}
 
+	if (hnd->lockState & private_handle_t::LOCK_STATE_LOCKED)
 	{
-		hnd->writeOwner = usage & GRALLOC_USAGE_SW_WRITE_MASK;
+		AINF("buffer has been locked");
+		pthread_mutex_unlock(&s_map_lock);
+		goto buffer_mapped;
 	}
 
-	hnd->lockState |= private_handle_t::LOCK_STATE_WRITE;
+	{
+		unsigned char *mappedAddress;
+		size_t size = hnd->size;
+
+		mappedAddress = static_cast<unsigned char *>(mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, hnd->share_fd, 0) );
+
+		if (MAP_FAILED == mappedAddress)
+		{
+			AERR("mmap( share_fd:%d ) failed with %s",  hnd->share_fd, strerror(errno));
+			pthread_mutex_unlock(&s_map_lock);
+			return -errno;
+		}
+
+		hnd->base = mappedAddress + hnd->offset;
+	}
+	hnd->writeOwner = usage & GRALLOC_USAGE_SW_WRITE_MASK;
+	hnd->lockState |= private_handle_t::LOCK_STATE_LOCKED;
 
 	pthread_mutex_unlock(&s_map_lock);
 
+buffer_mapped:
 	if (usage & (GRALLOC_USAGE_SW_READ_MASK | GRALLOC_USAGE_SW_WRITE_MASK))
 	{
 		*vaddr = static_cast<void *>(hnd->base);
@@ -309,14 +297,36 @@ static int gralloc_lock_ycbcr(gralloc_module_t const* module,
 		return -EINVAL;
 	}
 
-	hnd->writeOwner = usage & GRALLOC_USAGE_SW_WRITE_MASK;
+	if (hnd->lockState & private_handle_t::LOCK_STATE_LOCKED)
+	{
+		AINF("buffer has been locked");
+		pthread_mutex_unlock(&s_map_lock);
+		goto buffer_mapped;
+	}
 
-	hnd->lockState |= private_handle_t::LOCK_STATE_WRITE;
+	{
+		unsigned char *mappedAddress;
+		size_t size = hnd->size;
+
+		mappedAddress = static_cast<unsigned char *>(mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, hnd->share_fd, 0) );
+
+		if (MAP_FAILED == mappedAddress)
+		{
+			AERR("mmap( share_fd:%d ) failed with %s",  hnd->share_fd, strerror(errno));
+			pthread_mutex_unlock(&s_map_lock);
+			return -errno;
+		}
+
+		hnd->base = mappedAddress + hnd->offset;
+	}
+	hnd->writeOwner = usage & GRALLOC_USAGE_SW_WRITE_MASK;
+	hnd->lockState |= private_handle_t::LOCK_STATE_LOCKED;
 
 	pthread_mutex_unlock(&s_map_lock);
 
 	/*-------------------------------------------------------*/
 
+buffer_mapped:
 	if (usage & (GRALLOC_USAGE_SW_READ_MASK | GRALLOC_USAGE_SW_WRITE_MASK))
 	{
 		char *vaddr = static_cast<char *>((hnd->base) );
@@ -400,12 +410,10 @@ static int gralloc_unlock(gralloc_module_t const *module, buffer_handle_t handle
 	/*-------------------------------------------------------*/
 	pthread_mutex_lock(&s_map_lock);
 
-	hnd->lockState &= ~(private_handle_t::LOCK_STATE_WRITE);
-
-	/* if the handle has already been unregistered, unmap it here*/
-	if (hnd->lockState & private_handle_t::LOCK_STATE_UNREGISTERED)
+	if ( hnd->lockState & private_handle_t::LOCK_STATE_LOCKED )
 	{
 		unmap_buffer(hnd);
+		hnd->lockState &= ~(private_handle_t::LOCK_STATE_LOCKED);
 	}
 
 	pthread_mutex_unlock(&s_map_lock);

@@ -177,8 +177,7 @@ struct private_handle_t
 
 	enum
 	{
-		LOCK_STATE_WRITE     =   1 << 30,
-		LOCK_STATE_MAPPED    =   1 << 29,
+		LOCK_STATE_LOCKED	 =   1 << 30,
 		LOCK_STATE_UNREGISTERED  =   1 << 28,
 		LOCK_STATE_READ_MASK =   0x1FFFFFFF
 	};
@@ -250,7 +249,7 @@ struct private_handle_t
 	};
 
 	/*
-	 * 当前 buffer 的 lock 状态, 可能的取值 LOCK_STATE_MAPPED, ...
+	 * 当前 buffer 的 lock 状态, 包含 LOCK_STATE_UNREGISTERED 等 flag bits.
 	 */
 	int     lockState;
 	int     writeOwner;

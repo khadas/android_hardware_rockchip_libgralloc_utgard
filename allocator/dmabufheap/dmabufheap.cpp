@@ -315,8 +315,6 @@ int allocator_allocate(const buffer_descriptor_t *descriptor, private_handle_t *
 		MALI_GRALLOC_LOGE("mmap failed, fd ( %d )", handle->share_fd);
 		goto fail;
 	}
-	/* 标识当前 buf 已经被 map. */
-	handle->lockState = private_handle_t::LOCK_STATE_MAPPED;
 
 	/*-------------------------------------------------------*/
 
